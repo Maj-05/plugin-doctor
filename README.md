@@ -1,0 +1,27 @@
+# Plugin Doctor · 插件体检器
+
+零依赖、离线、只读。解压后进入 plugin-doctor 目录，使用 Node.js 22 或更新版本，无需 npm install。路径换成一个本地项目或 bundle 目录。
+
+```sh
+node doctor.mjs "/path/to/plugin"
+node doctor.mjs --json "/path/to/plugin"
+node --test
+```
+
+退出码 0 表示已检查项通过，1 表示只有提示，2 表示存在错误或参数有误。JSON 包含 projects、issues 和 exitCode。按 field 定位，exports #N 从 1 开始，按 JSON 键枚举顺序计数。修正后重新运行。无自动修改。
+
+## 判断依据
+
+仅参考 Maj-05 的公开包元数据，未打包外部源码。
+
+- [Workflow Studio](https://github.com/Maj-05/dsh-workflow-studio/blob/HEAD/bundle/package.json) 的 dsh.bundle.patch 与 exports 可独立于 main 存在。
+- [Insights](https://github.com/Maj-05/dsh-insights/blob/HEAD/bundle/package.json) 的 bundle 版本可以和根包不同。
+- [update-radar](https://github.com/Maj-05/update-radar-plugin/blob/HEAD/package.json) 的 yunzai 关键词只提示可能的宿主。
+
+只读取根下 package.json 和 bundle/package.json。无元数据时探测 index.js。损坏或非对象 JSON、空路径、明确目标缺失和边界违规报错。普通字符串导出须以 ./ 开头。缺 name、version、入口或 scripts.test 只提示。测试脚本声明不能证明测试存在或通过。未知字段忽略。条件导出、模式、特殊字符路径、目录入口及隐式扩展名不完整解析。未验证 files 清单、YAML 内容、宿主加载或 OneBot 兼容性。
+
+## 安全范围
+
+建议在静止的本地 POSIX 目录运行。以显式目录为信任边界。目标逐段检查，拒绝绝对路径、任何 .. 段及项目内符号链接，即使最终指向包内。元数据限单硬链接普通文件，最大 1 MiB。入口和补丁只查文件属性。工具不读取 .env、令牌文件、实际配置或源码，不输出元数据值，不启动插件或联网。请勿把秘密放进 package.json。检查与读取分开进行，无法防御并发替换、恶意挂载或被篡改的 Node 运行环境。
+
+测试均使用临时合成项目。MIT 仅覆盖本仓原创内容。
