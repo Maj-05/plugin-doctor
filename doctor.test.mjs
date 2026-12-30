@@ -37,7 +37,7 @@ test('DSH without main',t=>{
   assert.equal(run(0)[0].type,'DSH')
 })
 test('Node and read audit',t=>{
-  const {write,run,root,dir}=fixture(t,{...pkg,keywords:['yunzai'],files:['index.js','.env','token','config.json']})
+  const {write,run,root,dir}=fixture(t,{...pkg,keywords:['yunzai'],bin:'token',types:'config.json',browser:'./.env',files:['index.js','.env','token','config.json']})
   write('index.js',"require('fs').writeFileSync(__dirname+'/ran','')")
   for (const file of ['.env','token','config.json']) write(file,'SECRET')
   const hook=join(dir,'audit.cjs')
@@ -165,4 +165,49 @@ test('files bounds work and diagnostics',t=>{
       assert.equal(r.issues.length,129)
       assert.equal(r.issues.filter(i=>i.code==='LIMIT').length,3)
     })
+})
+
+function targetsFixture(t,targets) {
+  const f=fixture(t,{...pkg,...targets})
+  f.write('index.js')
+  return f
+}
+test('package targets accept files and extensionless bin commands',t=>{
+  const f=targetsFixture(t,{bin:{SECRET:'cli',other:'./index.js'},types:'app.d.ts',typings:'./app.d.ts',browser:'web.js'})
+  for (const file of ['cli','app.d.ts','web.js']) f.write(file,'SECRET')
+  f.run(0)
+  targetsFixture(t,{bin:'index.js'}).run(0)
+})
+test('missing build outputs are indexed hints',t=>{
+  targetsFixture(t,{bin:{SECRET:'SECRET'},types:'SECRET.d.ts',typings:'./SECRET.d.ts',browser:'web.js'})
+    .run(1,'MISSING',[],r=>assert.deepEqual(r.issues.map(i=>i.field.split(' → ')[1]),['bin #1','types','typings','browser']))
+})
+test('bundle targets resolve relative to bundle',t=>{
+  const f=targetsFixture(t,{})
+  fs.mkdirSync(join(f.root,'bundle'))
+  f.write('bundle/package.json',JSON.stringify({...pkg,main:'app.js',bin:'index.js'}))
+  f.write('bundle/app.js')
+  f.run(1,'MISSING',[],r=>assert.equal(r.issues[0].field,'bundle/package.json → bin'))
+})
+test('malformed declarations and directories',t=>{
+  targetsFixture(t,{bin:{SECRET:42,'':'index.js'},types:[],typings:null,browser:true})
+    .run(2,'BIN',[],r=>assert.equal(r.issues.length,5))
+  targetsFixture(t,{bin:[]}).run(2,'PATH')
+  targetsFixture(t,{bin:'./'}).run(2,'FILE')
+})
+test('browser substitutions and uncertain module semantics',t=>{
+  targetsFixture(t,{browser:{'./SECRET':false,dep:'@SECRET/lib',complex:{a:'../SECRET'}}})
+    .run(1,'MAPPING',[],r=>assert.equal(r.issues.length,1))
+  targetsFixture(t,{browser:'node:SECRET',types:'@SECRET/pkg/index.d.ts',typings:'SECRET'})
+    .run(1,'RESOLVE',[],r=>assert.ok(r.issues.every(i=>i.code==='RESOLVE')))
+})
+test('target boundaries, including links and Windows paths',t=>{
+  const f=targetsFixture(t,{bin:{SECRET:'link/SECRET'},types:'..\\SECRET',typings:'/SECRET',browser:'C:\\SECRET'})
+  fs.symlinkSync(f.dir,join(f.root,'link'),process.platform==='win32'?'junction':'dir')
+  f.run(2,'LINK',[],r=>assert.deepEqual(r.issues.map(i=>i.code),['LINK','BOUNDARY','BOUNDARY','BOUNDARY']))
+  targetsFixture(t,{browser:'../SECRET'}).run(2,'BOUNDARY')
+})
+test('bounded command list',t=>{
+  const bin=Object.fromEntries(Array.from({length:1000},(_,i)=>['SECRET'+i,'SECRET']))
+  targetsFixture(t,{bin}).run(1,'LIMIT',[],r=>assert.equal(r.issues.length,129))
 })

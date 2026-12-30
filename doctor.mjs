@@ -56,7 +56,9 @@ function probe(base, value, field, mode = 'entry') {
     else if (main && stat.isDirectory()) hint('DIRECTORY', field, '未解析目录入口')
     else report('FILE', field, '目标不是普通文件')
   } catch (err) {
-    if (listed && ['ENOENT','ENOTDIR'].includes(err.code)) {
+    if (mode === 'target' && err.code === 'ENOENT') {
+      hint('MISSING', field, '目标当前不存在，请核对路径或构建产物')
+    } else if (listed && ['ENOENT','ENOTDIR'].includes(err.code)) {
       hint('MISSING', field, '清单路径当前不存在，请核对构建产物')
     } else if (err.code === 'ENOENT') {
       if (mode !== 'optional') {
@@ -139,6 +141,42 @@ function checkFiles(files, base, field) {
   if (files.length > limit) hint('LIMIT', field('files'), '只检查前 128 项')
 }
 
+function checkPackageTargets(data, base, field) {
+  if (object(data.bin)) {
+    let count = 0
+    for (const name in data.bin) {
+      if (!Object.hasOwn(data.bin, name)) continue
+      if (count === 128) {
+        hint('LIMIT', field('bin'), '只检查前 128 个命令')
+        break
+      }
+      const where = field('bin #'+(++count))
+      if (!string(name)) report('BIN', where, '命令名不能为空')
+      probe(base, data.bin[name], where, 'target')
+    }
+  } else if ('bin' in data) {
+    probe(base, data.bin, field('bin'), 'target')
+  }
+
+  for (const key of ['types','typings','browser']) {
+    if (!Object.hasOwn(data,key)) continue
+    const value = data[key]
+    const where = field(key)
+    if (key === 'browser' && object(value)) {
+      hint('MAPPING', where, '浏览器替换映射未解析')
+      continue
+    }
+    // Explicit paths must still go through the boundary checks, even without extensions.
+    if (string(value) && !value.includes('\0') &&
+        !/^([\\/]|[a-z]:|\.([\\/]|$))/i.test(value) && !value.split(/[\\/]/).includes('..') &&
+        (/^(@|#|[a-z][\w+.-]*:)/i.test(value) || !path.posix.extname(value))) {
+      hint('RESOLVE', where, '可能为模块或隐式入口，未解析')
+      continue
+    }
+    probe(base, value, where, 'target')
+  }
+}
+
 function inspect(prefix) {
   const label = prefix + 'package.json'
   const target = probe(root, label, label, 'optional')
@@ -163,6 +201,7 @@ function inspect(prefix) {
   if (dsh) probe(base, bundle.patch, field('dsh.bundle.patch'))
   else if ('dsh' in data) hint('DSH', field('dsh'), '未确认 bundle.patch 格式')
   if ('main' in data) probe(base, data.main, field('main'), 'main')
+  checkPackageTargets(data, base, field)
   if ('files' in data) checkFiles(data.files, base, field)
   const exp = data.exports
   if ('exports' in data) checkExports(exp, base, field)
