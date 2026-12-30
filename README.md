@@ -45,3 +45,9 @@ node --test
 根包和 bundle 分别检查 bin 字符串或命令映射、types、typings 以及 browser 单文件入口。bin #1 表示按键枚举顺序的第一个命令，每份清单最多检查 128 个命令。报告不打印命令名和目标路径。
 
 例如 {"bin":{"demo":"./cli"},"types":"dist/index.d.ts","browser":"./web.js"} 中，缺失的文件会提示核对构建产物（退出码 1）。无效类型、越界、链接或明确的文件目标指向目录会报错（退出码 2）。类型和浏览器字段中，裸模块名、作用域模块和无扩展名的非显式路径只提示未解析。浏览器替换映射整体跳过。检查文件属性，不检查执行权限、解释器、类型声明内容或实际模块解析结果。
+
+## 0.5 包内导入
+
+按 [Node.js 子路径导入规则](https://nodejs.org/api/packages.html#subpath-imports) 区分包内路径和外部目标。根包与 bundle 分别检查 imports 里的显式 ./ 文件路径。例如 {"#helper":{"node":{"import":"./helper.js"},"default":"helper-package"}} 缺少本地文件时会提示 imports #1 node import。编号从 1 开始，隐藏别名和目标值。
+
+缺失的导入文件可能由构建生成，只提示复核。越界路径和符号链接仍报错。null 跳过，外部依赖和别名不跟随，通配符不展开。只检查常见 #name 形式，#/ 开头等未支持的键只提示。imports 与 exports 各限 128 个节点和 12 层深度。原有 exports 规则不变。未模拟运行时条件选择或验证发布包。

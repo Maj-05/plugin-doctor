@@ -70,13 +70,18 @@ function probe(base, value, field, mode = 'entry') {
 }
 
 // Bound work per manifest. A false return means absence was not proven.
-function checkExports(exp, base, field) {
+function checkPackageMap(kind, map, base, field) {
+  const imports = kind === 'imports'
+  if (imports && !object(map)) {
+    hint('MAPPING', field(kind), '未识别的导入映射，已跳过')
+    return
+  }
   let remaining = 128
   let limited = false
   const conditions = new Set(['import','require','node','default','types','node-addons','module-sync'])
   function visit(value, where, depth, optional) {
     if (depth > 12 || remaining === 0) {
-      if (!limited) hint('LIMIT', field('exports'), '已达到导出遍历限制，部分目标未检查')
+      if (!limited) hint('LIMIT', field(kind), '已达到映射遍历限制，部分目标未检查')
       limited = true
       return false
     }
@@ -86,14 +91,15 @@ function checkExports(exp, base, field) {
       if (!value.startsWith('./')) {
         const unsafe = /^([\\/]|[a-z]:)/i.test(value) || value.split(/[\\/]/).includes('..')
         if (unsafe) report('BOUNDARY', where, '仅接受包内相对路径')
+        else if (imports) hint('RESOLVE', where, '非显式包内目标，未解析')
         else (optional ? hint : report)('EXPORT', where, '导出目标需以 ./ 开头')
         return false
       }
       const start = issues.length
-      probe(base, value, where)
+      probe(base, value, where, imports ? 'target' : 'entry')
       const issue = issues[start]
       if (optional && ['MISSING','FILE'].includes(issue?.code)) issue.level = 'hint'
-      return issue?.code === 'MISSING'
+      return !imports && issue?.code === 'MISSING'
     }
     if (Array.isArray(value)) {
       let missing = value.length > 0
@@ -106,7 +112,7 @@ function checkExports(exp, base, field) {
       return missing
     }
     if (!object(value)) {
-      hint('CONDITION', where, '未识别的导出值')
+      hint('CONDITION', where, '未识别的映射值')
       return false
     }
     let index = 0
@@ -115,6 +121,16 @@ function checkExports(exp, base, field) {
     for (const key in value) {
       if (!Object.hasOwn(value,key)) continue
       index++
+      if (imports && depth === 0) {
+        const child = where+' #'+index
+        const valid = key.startsWith('#') && key.length > 1 && !key.startsWith('#/')
+        if (!valid) hint('MAPPING', child, '未识别的导入键，已跳过')
+        if (valid && key.includes('*')) hint('PATTERN', child, '未展开导入模式')
+        // Count skipped keys too. Keep checking literal targets for unsafe paths.
+        visit(valid ? value[key] : null, child, depth+1, key.includes('*'))
+        if (limited) return false
+        continue
+      }
       const subpath = depth === 0 && key.startsWith('.')
       const known = subpath || conditions.has(key)
       const label = conditions.has(key) || ['.','./client','./icon'].includes(key) ? key : '#'+index
@@ -126,10 +142,10 @@ function checkExports(exp, base, field) {
       if (uncertain || !absent) missing = false
       if (key === 'default') afterDefault = true
     }
-    if (!index) hint('CONDITION', where, '空导出对象')
+    if (!index) hint('CONDITION', where, '空映射对象')
     return missing && index > 0
   }
-  visit(exp, field('exports'), 0, false)
+  visit(map, field(kind), 0, false)
 }
 
 function checkFiles(files, base, field) {
@@ -204,7 +220,8 @@ function inspect(prefix) {
   checkPackageTargets(data, base, field)
   if ('files' in data) checkFiles(data.files, base, field)
   const exp = data.exports
-  if ('exports' in data) checkExports(exp, base, field)
+  if ('exports' in data) checkPackageMap('exports', exp, base, field)
+  if ('imports' in data) checkPackageMap('imports', data.imports, base, field)
   const rootExport = object(exp) && Object.keys(exp).some(key => key.startsWith('.')) ? exp['.'] : exp
   if (!('main' in data) && rootExport == null)
     hint('ENTRY', label, '未确认主入口')
