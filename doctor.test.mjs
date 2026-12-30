@@ -37,7 +37,7 @@ test('DSH without main',t=>{
   assert.equal(run(0)[0].type,'DSH')
 })
 test('Node and read audit',t=>{
-  const {write,run,root,dir}=fixture(t,{...pkg,keywords:['yunzai'],bin:'token',types:'config.json',browser:'./.env',files:['index.js','.env','token','config.json']})
+  const {write,run,root,dir}=fixture(t,{...pkg,keywords:['yunzai'],imports:{'#a':'./token'},bin:'token',types:'config.json',browser:'./.env',files:['index.js','.env','token','config.json']})
   write('index.js',"require('fs').writeFileSync(__dirname+'/ran','')")
   for (const file of ['.env','token','config.json']) write(file,'SECRET')
   const hook=join(dir,'audit.cjs')
@@ -210,4 +210,39 @@ test('target boundaries, including links and Windows paths',t=>{
 test('bounded command list',t=>{
   const bin=Object.fromEntries(Array.from({length:1000},(_,i)=>['SECRET'+i,'SECRET']))
   targetsFixture(t,{bin}).run(1,'LIMIT',[],r=>assert.equal(r.issues.length,129))
+})
+
+test('local imports, exclusions and nested conditions',t=>{
+  targetsFixture(t,{imports:{'#SECRET':{node:{import:'./index.js',require:'./index.js'},default:null},'#disabled':null}}).run(0)
+  targetsFixture(t,{imports:{'#SECRET':{node:{import:'./SECRET.js'},default:'external'}}})
+    .run(1,'MISSING',[],r=>assert.equal(r.issues[0].field,'package.json → imports #1 node import'))
+})
+test('imports never resolve external dependencies, aliases or patterns',t=>{
+  const f=targetsFixture(t,{imports:{'#dep':'@SECRET/pkg','#alias':'#dep','#a/*':'./lib/*.js','#other':['./index.js','SECRET']}})
+  f.run(1,'RESOLVE',[],r=>assert.ok(r.issues.every(i=>['RESOLVE','PATTERN'].includes(i.code))))
+})
+test('imports and exports have different external and missing rules',t=>{
+  targetsFixture(t,{imports:{'#a':'SECRET'},exports: 'SECRET'}).run(2,'EXPORT')
+  targetsFixture(t,{imports:{'#a':['./SECRET.js']},exports:'./SECRET.js'})
+    .run(2,'MISSING',[],r=>assert.deepEqual(r.issues.filter(i=>i.code==='MISSING').map(i=>i.level),['error','hint']))
+})
+test('imports protect optional paths and links',t=>{
+  const f=targetsFixture(t,{imports:{'#a':['../SECRET','C:\\SECRET'], '#b':{custom:'./link/SECRET'},'#c/*':'./../SECRET/*'}})
+  fs.symlinkSync(f.dir,join(f.root,'link'),process.platform==='win32'?'junction':'dir')
+  f.run(2,'LINK',[],r=>assert.equal(r.issues.filter(i=>i.code==='BOUNDARY').length,3))
+})
+test('bundle imports use the bundle directory',t=>{
+  const f=targetsFixture(t,{})
+  fs.mkdirSync(join(f.root,'bundle'))
+  f.write('bundle/package.json',JSON.stringify({...pkg,main:'app.js',imports:{'#a':'./index.js'}}))
+  f.write('bundle/app.js')
+  f.run(1,'MISSING',[],r=>assert.equal(r.issues[0].field,'bundle/package.json → imports #1'))
+})
+test('imports bound depth and malformed keys',t=>{
+  let tree='./SECRET.js'
+  for(let i=0;i<500;i++) tree={node:tree}
+  targetsFixture(t,{imports:{'#a':tree}}).run(1,'LIMIT')
+  const imports=Object.fromEntries(Array.from({length:2000},(_,i)=>['SECRET'+i,'./SECRET']))
+  targetsFixture(t,{imports}).run(1,'LIMIT',[],r=>assert.ok(r.issues.length<=129))
+  targetsFixture(t,{imports:['./SECRET']}).run(1,'MAPPING')
 })
