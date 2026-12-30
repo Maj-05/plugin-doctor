@@ -1,1 +1,1 @@
-{"name":"plugin-doctor-local","private":true,"version":"0.1.0","license":"MIT","engines":{"node":">=22"},"bin":{"plugin-doctor":"doctor.mjs"},"scripts":{"test":"node --test"}}
+{"name":"plugin-doctor-local","private":true,"version":"0.2.0","license":"MIT","engines":{"node":">=22"},"bin":{"plugin-doctor":"doctor.mjs"},"scripts":{"test":"node --test"}}

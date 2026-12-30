@@ -18,10 +18,18 @@ node --test
 - [Insights](https://github.com/Maj-05/dsh-insights/blob/HEAD/bundle/package.json) 的 bundle 版本可以和根包不同。
 - [update-radar](https://github.com/Maj-05/update-radar-plugin/blob/HEAD/package.json) 的 yunzai 关键词只提示可能的宿主。
 
-只读取根下 package.json 和 bundle/package.json。无元数据时探测 index.js。损坏或非对象 JSON、空路径、明确目标缺失和边界违规报错。普通字符串导出须以 ./ 开头。缺 name、version、入口或 scripts.test 只提示。测试脚本声明不能证明测试存在或通过。未知字段忽略。条件导出、模式、特殊字符路径、目录入口及隐式扩展名不完整解析。未验证 files 清单、YAML 内容、宿主加载或 OneBot 兼容性。
+只读取根下 package.json 和 bundle/package.json。无元数据时探测 index.js。损坏或非对象 JSON、空路径、明确目标缺失和边界违规报错。普通字符串导出须以 ./ 开头。缺 name、version、入口或 scripts.test 只提示。测试脚本声明不能证明测试存在或通过。未知字段忽略。模式、特殊字符路径、目录入口及隐式扩展名不完整解析。未验证 files 清单、YAML 内容、宿主加载或 OneBot 兼容性。
 
 ## 安全范围
 
 建议在静止的本地 POSIX 目录运行。以显式目录为信任边界。目标逐段检查，拒绝绝对路径、任何 .. 段及项目内符号链接，即使最终指向包内。元数据限单硬链接普通文件，最大 1 MiB。入口和补丁只查文件属性。工具不读取 .env、令牌文件、实际配置或源码，不输出元数据值，不启动插件或联网。请勿把秘密放进 package.json。检查与读取分开进行，无法防御并发替换、恶意挂载或被篡改的 Node 运行环境。
 
 测试均使用临时合成项目。MIT 仅覆盖本仓原创内容。
+
+## 0.2 条件导出
+
+检查根级和子路径下的 import、require、node、default、types、node-addons、module-sync，可嵌套对象和数组。比如 {"import":"./esm.js","require":"./cjs.js"} 缺少后者时，报告 exports require，退出码 2。未知条件以编号显示，null 表示明确禁用。
+
+数组索引从 0 开始。单个候选缺失只提示，全部候选可确认缺失才报错。自定义条件、default 后面的分支和模式不据此断言缺失。越界及符号链接即使在备选中也报错。静态检查不模拟 Node 的选择过程，不能保证运行时会自动跳过缺文件的候选。
+
+每份清单最多遍历 128 个导出节点，深度最多 12 层。超过限制会提示并停止检查剩余导出。超过 4096 个字符或 128 个路径段的目标不探测。Windows 测试用目录 junction 验证链接边界。
