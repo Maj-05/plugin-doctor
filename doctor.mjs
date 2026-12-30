@@ -28,6 +28,10 @@ function probe(base, value, field, optional = false, main = false) {
     hint('PATTERN', field, '模式或特殊路径未解析')
     return
   }
+  if (parts.length > 128 || value.length > 4096) {
+    hint('LIMIT', field, '路径太长，未检查')
+    return
+  }
   let file = base
   try {
     for (const part of parts) {
@@ -50,6 +54,69 @@ function probe(base, value, field, optional = false, main = false) {
       }
     } else report('ACCESS', field, '路径不可访问')
   }
+}
+
+// Bound work per manifest. A false return means absence was not proven.
+function checkExports(exp, base, field) {
+  let remaining = 128
+  let limited = false
+  const conditions = new Set(['import','require','node','default','types','node-addons','module-sync'])
+  function visit(value, where, depth, optional) {
+    if (depth > 12 || remaining === 0) {
+      if (!limited) hint('LIMIT', field('exports'), '已达到导出遍历限制，部分目标未检查')
+      limited = true
+      return false
+    }
+    remaining--
+    if (value === null) return false
+    if (typeof value === 'string') {
+      if (!value.startsWith('./')) {
+        const unsafe = /^([\\/]|[a-z]:)/i.test(value) || value.split(/[\\/]/).includes('..')
+        if (unsafe) report('BOUNDARY', where, '仅接受包内相对路径')
+        else (optional ? hint : report)('EXPORT', where, '导出目标需以 ./ 开头')
+        return false
+      }
+      const start = issues.length
+      probe(base, value, where)
+      const issue = issues[start]
+      if (optional && ['MISSING','FILE'].includes(issue?.code)) issue.level = 'hint'
+      return issue?.code === 'MISSING'
+    }
+    if (Array.isArray(value)) {
+      let missing = value.length > 0
+      for (let i = 0; i < value.length; i++) {
+        if (!visit(value[i], where+'['+i+']', depth+1, true)) missing = false
+        if (limited) return false
+      }
+      if (missing && !optional) report('MISSING', where, '所有静态候选文件均不存在')
+      if (!value.length) hint('CONDITION', where, '候选列表为空')
+      return missing
+    }
+    if (!object(value)) {
+      hint('CONDITION', where, '未识别的导出值')
+      return false
+    }
+    let index = 0
+    let missing = true
+    let afterDefault = false
+    for (const key in value) {
+      if (!Object.hasOwn(value,key)) continue
+      index++
+      const subpath = depth === 0 && key.startsWith('.')
+      const known = subpath || conditions.has(key)
+      const label = conditions.has(key) || ['.','./client','./icon'].includes(key) ? key : '#'+index
+      const child = where+' '+label
+      if (!known) hint('CONDITION', child, '自定义条件，无法确认是否启用')
+      const uncertain = !known || afterDefault || key.includes('*')
+      const absent = visit(value[key], child, depth+1, optional || uncertain)
+      if (limited) return false
+      if (uncertain || !absent) missing = false
+      if (key === 'default') afterDefault = true
+    }
+    if (!index) hint('CONDITION', where, '空导出对象')
+    return missing && index > 0
+  }
+  visit(exp, field('exports'), 0, false)
 }
 
 function inspect(prefix) {
@@ -77,21 +144,11 @@ function inspect(prefix) {
   else if ('dsh' in data) hint('DSH', field('dsh'), '未确认 bundle.patch 格式')
   if ('main' in data) probe(base, data.main, field('main'), false, true)
   const exp = data.exports
-  const entries = typeof exp === 'string' ? {'.':exp} : exp
-  if (object(entries)) {
-    for (const [index, [key, value]] of Object.entries(entries).entries()) {
-      const where = field(['.', './client','./icon'].includes(key) ? 'exports '+key : 'exports #'+(index+1))
-      if (!key.startsWith('.') || typeof value !== 'string') {
-        hint('CONDITION', where, '条件或非字符串导出未解析')
-        continue
-      }
-      if (!value.startsWith('./')) report('EXPORT', where, '导出目标需以 ./ 开头')
-      else probe(base, value, where)
-    }
-  } else if ('exports' in data) hint('CONDITION', field('exports'), '未解析此导出形式')
-  if (!('main' in data) && !entries?.['.'])
+  if ('exports' in data) checkExports(exp, base, field)
+  const rootExport = object(exp) && Object.keys(exp).some(key => key.startsWith('.')) ? exp['.'] : exp
+  if (!('main' in data) && rootExport == null)
     hint('ENTRY', label, '未确认主入口')
-  if (string(data.main) && string(entries?.['.']) && path.normalize(data.main)!==path.normalize(entries['.']))
+  if (string(data.main) && string(rootExport) && path.normalize(data.main)!==path.normalize(rootExport))
     hint('DIFFERENT', label, 'main 与根导出路径不同')
   if (!string(data.scripts?.test)) hint('TEST', label, '未声明 scripts.test')
   return data

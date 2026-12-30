@@ -16,13 +16,14 @@ function fixture(t, data) {
   fs.mkdirSync(root)
   const write = (name,body='')=>fs.writeFileSync(join(root,name),body)
   if (data) write('package.json',JSON.stringify(data))
-  function run(status,code,options=[]) {
+  function run(status,code,options=[],verify=()=>{}) {
     const result = spawnSync(process.execPath,[...options,cli,'--json',root],{encoding:'utf8'})
     assert.equal(result.status,status,result.stderr+result.stdout)
     assert.ok(!result.stdout.includes('SECRET'))
     const report = JSON.parse(result.stdout)
     assert.equal(report.exitCode,status)
     if (code) assert.ok(report.issues.some(i=>i.code===code),result.stdout)
+    verify(report)
     return report.projects
   }
   return {dir,root,write,run}
@@ -42,7 +43,7 @@ test('Node and read audit',t=>{
   const hook=join(dir,'audit.cjs')
   fs.writeFileSync(hook,`const fs=require('node:fs'), read=fs.readFileSync
     fs.readFileSync=function(file,...args){
-      if(String(file).startsWith(process.argv.at(-1)+'/') && file!==process.argv.at(-1)+'/package.json') process.exit(89)
+      if(String(file).startsWith(process.argv.at(-1)+require('node:path').sep) && file!==require('node:path').join(process.argv.at(-1),'package.json')) process.exit(89)
       return read(file,...args)
     }`)
   assert.match(run(0,null,['--require',hook])[0].type,/Yunzai/)
@@ -57,14 +58,61 @@ test('JSON redaction',t=>{
 for (const [code,data] of [
   ['MISSING',pkg],['BOUNDARY',{main:'../SECRET'}],['BOUNDARY',{exports:'./a/../../x'}],
   ['PATH',{dsh:{bundle:{patch:''}}}],['UNKNOWN',null],['OBJECT',[]],
-  ['CONDITION',{exports:{'.':{import:'./a.js'}}}]
+  ['MISSING',{exports:{'.':{import:'./a.js'}}}]
 ]) test(code,t=>fixture(t,data).run(['UNKNOWN','CONDITION'].includes(code)?1:2,code))
 for (const name of ['package.json','sub']) test('link '+name,t=>{
   const {dir,root,run}=fixture(t,name==='sub'?{main:'sub/a.js'}:null)
-  fs.symlinkSync(dir,join(root,name),'dir')
+  fs.symlinkSync(dir,join(root,name),process.platform==='win32'?'junction':'dir')
   run(2,'LINK')
 })
 test('one explicit root',()=>{
   for (const args of [[],['.','.']])
     assert.equal(spawnSync(process.execPath,[cli,...args]).status,2)
+})
+
+function exportsFixture(t, targets) {
+  const f = fixture(t,{...pkg,main:undefined,exports:targets})
+  f.write('ok.js','throw Error("SECRET")')
+  return f
+}
+
+test('root conditions and explicit exclusion', t => {
+  exportsFixture(t,{node:{import:'./ok.js',require:'./ok.js'},default:null}).run(0)
+  exportsFixture(t,{'.':'./ok.js','./SECRET':null}).run(0)
+})
+test('missing branch located without leaking subpath', t => {
+  exportsFixture(t,{'.':'./ok.js','./SECRET':{node:{require:'./SECRET.js'}}})
+    .run(2,'MISSING',[],r=>assert.match(r.issues[0].field,/#2 node require$/))
+})
+test('fallback candidates do not individually fail', t => {
+  for (const entries of [
+    ['./absent.js','./ok.js'],['./ok.js','./absent.js'],
+    ['./absent.js',null],['./absent.js','./*.js'],
+    [{import:'./absent.js'},{SECRET:'./other.js'}]
+  ]) exportsFixture(t,entries).run(1,'MISSING')
+})
+test('all static alternatives missing', t => {
+  exportsFixture(t,{import:['./absent.js',['./no.js']],require:'./ok.js'})
+    .run(2,'MISSING',[],r=>assert.equal(r.issues.filter(i=>i.level==='error').length,1))
+})
+test('unknown condition, pattern, shadowed default', t => {
+  exportsFixture(t,{SECRET:'./SECRET.js'}).run(1,'CONDITION')
+  exportsFixture(t,{default:'./ok.js',import:'./missing.js'}).run(1,'MISSING')
+  for (const path of ['./*.js','./a?x','./a#x','./%2e%2e/a','./a\\file.js'])
+    exportsFixture(t,{import:path}).run(1,'PATTERN')
+})
+test('optional branches still enforce boundaries', t => {
+  for (const value of ['../SECRET','./a/../SECRET','C:\\SECRET','./..\\SECRET','/SECRET'])
+    exportsFixture(t,['./ok.js',{SECRET:value}]).run(2,'BOUNDARY')
+  const {dir,root,run}=exportsFixture(t,['./ok.js','./link/file.js'])
+  fs.symlinkSync(dir,join(root,'link'),process.platform==='win32'?'junction':'dir')
+  run(2,'LINK')
+})
+test('depth and output limits', t => {
+  let tree='./SECRET.js'
+  for(let i=0;i<1000;i++) tree={node:tree}
+  exportsFixture(t,tree).run(1,'LIMIT')
+  exportsFixture(t,Array(5000).fill('./SECRET.js')).run(1,'LIMIT',[],r=>{
+    assert.ok(r.issues.length<=128)
+  })
 })
