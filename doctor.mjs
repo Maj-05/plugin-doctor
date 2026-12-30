@@ -14,7 +14,9 @@ const string = v => typeof v === 'string' && v.trim() !== ''
 let root
 
 // Never resolve a link, even to decide if the destination is local.
-function probe(base, value, field, optional = false, main = false) {
+function probe(base, value, field, mode = 'entry') {
+  const main = mode === 'main'
+  const listed = mode === 'files'
   if (!string(value) || value.includes('\0')) {
     report('PATH', field, '需要非空文件路径')
     return
@@ -22,6 +24,11 @@ function probe(base, value, field, optional = false, main = false) {
   const parts = value.split(/[\\/]/)
   if (/^([\\/]|[a-z]:)/i.test(value) || parts.includes('..')) {
     report('BOUNDARY', field, '仅接受包内相对路径，禁止上级目录段')
+    return
+  }
+  if (listed && (/^!|[\[\]{}()]|(?:^|\/)\.npmignore(?:\/|$)/.test(value) ||
+      parts.some(part => part !== '.' && /[. ]$/.test(part)))) {
+    hint('PATTERN', field, '清单模式或特殊路径未解析')
     return
   }
   if (/[*?#%\\:]/.test(value)) {
@@ -43,12 +50,16 @@ function probe(base, value, field, optional = false, main = false) {
       }
     }
     const stat = fs.lstatSync(file)
+    if (listed && stat.isDirectory()) return {file, stat}
     if (stat.isFile() && !/\/(\.)?$/.test(value)) return {file, stat}
-    if (main && stat.isDirectory()) hint('DIRECTORY', field, '未解析目录入口')
+    if (listed) hint('FILE', field, '清单路径与目标类型不符')
+    else if (main && stat.isDirectory()) hint('DIRECTORY', field, '未解析目录入口')
     else report('FILE', field, '目标不是普通文件')
   } catch (err) {
-    if (err.code === 'ENOENT') {
-      if (!optional) {
+    if (listed && ['ENOENT','ENOTDIR'].includes(err.code)) {
+      hint('MISSING', field, '清单路径当前不存在，请核对构建产物')
+    } else if (err.code === 'ENOENT') {
+      if (mode !== 'optional') {
         if (main && !path.extname(value)) hint('RESOLVE', field, '未推断扩展名')
         else report('MISSING', field, '声明的文件不存在')
       }
@@ -119,9 +130,18 @@ function checkExports(exp, base, field) {
   visit(exp, field('exports'), 0, false)
 }
 
+function checkFiles(files, base, field) {
+  if (!Array.isArray(files)) return report('FILES', field('files'), '需要路径数组')
+  const limit = 128
+  for (let i = 0; i < Math.min(files.length, limit); i++) {
+    probe(base, files[i], field('files['+i+']'), 'files')
+  }
+  if (files.length > limit) hint('LIMIT', field('files'), '只检查前 128 项')
+}
+
 function inspect(prefix) {
   const label = prefix + 'package.json'
-  const target = probe(root, label, label, true)
+  const target = probe(root, label, label, 'optional')
   if (!target) return
   if (target.stat.nlink !== 1 || target.stat.size > 1048576)
     return report('LIMIT', label, '拒绝多重硬链接或超过 1 MiB 的元数据')
@@ -142,7 +162,8 @@ function inspect(prefix) {
     if (!string(data[key])) hint('METADATA', field(key), '缺少有效值，请核对发布要求')
   if (dsh) probe(base, bundle.patch, field('dsh.bundle.patch'))
   else if ('dsh' in data) hint('DSH', field('dsh'), '未确认 bundle.patch 格式')
-  if ('main' in data) probe(base, data.main, field('main'), false, true)
+  if ('main' in data) probe(base, data.main, field('main'), 'main')
+  if ('files' in data) checkFiles(data.files, base, field)
   const exp = data.exports
   if ('exports' in data) checkExports(exp, base, field)
   const rootExport = object(exp) && Object.keys(exp).some(key => key.startsWith('.')) ? exp['.'] : exp
@@ -166,7 +187,7 @@ try {
       if (string(pkg?.version) && string(sub?.version) && pkg.version !== sub.version)
         hint('VERSION','bundle/package.json','根包与子包版本不同，可独立发布')
       if (!projects.length && !issues.length) {
-        if (probe(root,'index.js','index.js',true)) projects.push({file:'index.js',type:'Node?'})
+        if (probe(root,'index.js','index.js','optional')) projects.push({file:'index.js',type:'Node?'})
         hint('UNKNOWN','CLI','无可确认的包元数据')
       }
     }
