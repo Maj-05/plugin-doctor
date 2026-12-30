@@ -37,7 +37,7 @@ test('DSH without main',t=>{
   assert.equal(run(0)[0].type,'DSH')
 })
 test('Node and read audit',t=>{
-  const {write,run,root,dir}=fixture(t,{...pkg,keywords:['yunzai']})
+  const {write,run,root,dir}=fixture(t,{...pkg,keywords:['yunzai'],files:['index.js','.env','token','config.json']})
   write('index.js',"require('fs').writeFileSync(__dirname+'/ran','')")
   for (const file of ['.env','token','config.json']) write(file,'SECRET')
   const hook=join(dir,'audit.cjs')
@@ -115,4 +115,54 @@ test('depth and output limits', t => {
   exportsFixture(t,Array(5000).fill('./SECRET.js')).run(1,'LIMIT',[],r=>{
     assert.ok(r.issues.length<=128)
   })
+})
+
+function filesFixture(t,files) {
+  const f=fixture(t,{...pkg,files})
+  f.write('index.js')
+  return f
+}
+test('files accepts literal files, directories and empty lists',t=>{
+  filesFixture(t,[]).run(0)
+  const f=filesFixture(t,['./index.js','docs/','./docs','docs/SECRET.txt'])
+  fs.mkdirSync(join(f.root,'docs'))
+  f.write('docs/SECRET.txt','SECRET')
+  f.run(0)
+})
+test('files uses bundle-relative paths and indexed hints',t=>{
+  const f=filesFixture(t,['package.json'])
+  fs.mkdirSync(join(f.root,'bundle'))
+  f.write('bundle/package.json',JSON.stringify({...pkg,files:['index.js','SECRET']}))
+  f.write('bundle/index.js')
+  f.run(1,'MISSING',[],r=>assert.deepEqual(r.issues.map(i=>i.field),['bundle/package.json → files[1]']))
+})
+test('files rejects invalid shapes',t=>{
+  for (const v of [null,{},'SECRET']) filesFixture(t,v).run(2,'FILES')
+  filesFixture(t,[null,false,1,{},[],'',' ','a\0b']).run(2,'PATH',[],r=>assert.equal(r.issues.length,8))
+})
+test('files skips patterns and special paths',t=>{
+  const entries=['*.js','!SECRET','[ab]','{x,y}','@(x|y)','docs\\SECRET','.npmignore']
+  filesFixture(t,entries).run(1,'PATTERN',[],r=>{
+    assert.equal(r.issues.length,entries.length)
+    assert.ok(r.issues.every(i=>i.code==='PATTERN'))
+  })
+})
+test('files enforces POSIX and Windows boundaries',t=>{
+  const entries=['../SECRET','/SECRET','C:\\SECRET','\\\\host\\SECRET','x\\..\\SECRET','./../SECRET']
+  filesFixture(t,entries).run(2,'BOUNDARY',[],r=>{
+    assert.equal(r.issues.length,entries.length)
+    assert.ok(r.issues.every(i=>i.code==='BOUNDARY'))
+  })
+})
+test('files refuses links at any segment',t=>{
+  const f=filesFixture(t,['link','link/SECRET'])
+  fs.symlinkSync(f.dir,join(f.root,'link'),process.platform==='win32'?'junction':'dir')
+  f.run(2,'LINK',[],r=>assert.deepEqual(r.issues.map(i=>i.code),['LINK','LINK']))
+})
+test('files bounds work and diagnostics',t=>{
+  filesFixture(t,['x/'.repeat(129),'a'.repeat(4097),...Array(3000).fill('SECRET')])
+    .run(1,'LIMIT',[],r=>{
+      assert.equal(r.issues.length,129)
+      assert.equal(r.issues.filter(i=>i.code==='LIMIT').length,3)
+    })
 })
